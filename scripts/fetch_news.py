@@ -293,6 +293,42 @@ def fetch_standings_facts(race):
     return facts
 
 
+def fetch_result_facts(race):
+    """
+    Podium of a completed race (from Jolpica). Standings alone don't say who
+    won, so the model declined to write the recap.
+    Returns a list of fact strings, or [] if the result isn't available.
+    """
+    try:
+        d = fetch_json(f"{JOLPICA_API}/current/{race['round']}/results.json")
+        # Python lists are 0-based: Races[0] is the requested round
+        results = d["MRData"]["RaceTable"]["Races"][0]["Results"]
+        podium = []
+        for x in results[:3]:
+            gap = x.get("Time", {}).get("time")
+            podium.append(
+                f"{x['position']}. {x['Driver']['givenName']} {x['Driver']['familyName']} "
+                f"({x['Constructor']['name']}), started {x['grid']}"
+                + (f", time {gap}" if gap else ""))
+        return [f"{race['raceName']} result: " + "; ".join(podium) + ". "
+                "(Start 0 means the pit lane.)"]
+    except Exception as e:  # network / schema problems must never break the run
+        print(f"  Could not build result facts: {e}", file=sys.stderr)
+        return []
+
+
+# Reply the model is told to give when it can't write anything supported
+NO_SUMMARY = "NO_SUMMARY"
+DECLINE_RE = re.compile(r"^\W*(i cannot|i can't|i can not|i am unable|i'm unable|"
+                        r"i am not able|i'm not able|unfortunately, i)")
+
+
+def _is_decline(text):
+    """True if the reply is the model declining rather than a summary."""
+    low = text.replace("\u2019", "'").lower()
+    return not low or NO_SUMMARY.lower() in low or bool(DECLINE_RE.match(low))
+
+
 GROUNDING_RULES = (
     "You write copy for an F1 dashboard. Use ONLY the 'Verified facts' and "
     "'Source material' given in the user message. Do NOT use outside knowledge "
@@ -300,7 +336,8 @@ GROUNDING_RULES = (
     "that are not stated there. Never name a driver or team that does not appear "
     "in the material. If the material doesn't support a point, leave it out — "
     "write fewer sentences rather than invent anything. Verified facts outrank "
-    "source material if they conflict."
+    "source material if they conflict. Never explain or apologise for missing "
+    f"information: if you cannot write any supported sentence, reply only {NO_SUMMARY}."
 )
 
 
@@ -374,6 +411,9 @@ def claude_summarize(race_name, snippets, facts=None, mode="post-race"):
                 return None
             # A thinking block can come first, so pick the text block by type
             text = next(b["text"] for b in resp["content"] if b["type"] == "text").strip()
+            if _is_decline(text):
+                print("  Claude declined to write — skipping", file=sys.stderr)
+                return None
             print(f"  Claude summary: {len(text)} chars")
             return text
     except Exception as e:
@@ -472,6 +512,8 @@ def main():
     items = fetch_bbc_rss()
 
     facts = fetch_standings_facts(race)
+    if phase == "post-race":
+        facts = fetch_result_facts(race) + facts
     if phase == "post-race":
         text = build_post_race_summary(race_name, items, facts)
     else:
