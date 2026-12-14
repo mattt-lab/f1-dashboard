@@ -346,8 +346,11 @@ def claude_summarize(race_name, snippets, facts=None, mode="post-race"):
                + "\n\nSource material:\n" + "\n".join(f"• {s}" for s in snippets))
 
     payload = json.dumps({
-        "model":      "claude-haiku-4-5",
-        "max_tokens": 250,
+        "model":      "claude-haiku-5-5",
+        # Thinking is on by default and counts toward max_tokens, so leave room
+        # for it; the prompt is what keeps the summary to 3 sentences.
+        "max_tokens": 1024,
+        "output_config": {"effort": "low"},
         "system":     GROUNDING_RULES,
         "messages":   [{"role": "user", "content": content}],
     }).encode()
@@ -364,7 +367,13 @@ def claude_summarize(race_name, snippets, facts=None, mode="post-race"):
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             resp = json.loads(r.read().decode())
-            text = resp["content"][0]["text"].strip()
+            stop_reason = resp.get("stop_reason")
+            if stop_reason in ("refusal", "max_tokens"):
+                # Callers fall back to RSS descriptions / Wikipedia
+                print(f"  Claude stopped early ({stop_reason}) — skipping", file=sys.stderr)
+                return None
+            # A thinking block can come first, so pick the text block by type
+            text = next(b["text"] for b in resp["content"] if b["type"] == "text").strip()
             print(f"  Claude summary: {len(text)} chars")
             return text
     except Exception as e:
